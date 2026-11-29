@@ -2,8 +2,9 @@
 // but then hang indefinitely. Almost certainly timing issues, as this mapper is
 // very simple. Marble Madness works fine.
 
-use crate::rom::ScreenBank;
-use crate::rom::ScreenMode;
+use crate::cartridge::Rom;
+use crate::cartridge::mapper::Mapper;
+use crate::cartridge::rom::{ScreenBank, ScreenMode};
 use log::*;
 use serde::Deserialize;
 use serde::Serialize;
@@ -25,8 +26,10 @@ impl Axrom {
             last_page_start,
         }
     }
+}
 
-    pub fn store_prg(&mut self, address: u16, val: u8) {
+impl Mapper for Axrom {
+    fn store_prg(&mut self, address: u16, val: u8, _rom: &mut Rom) {
         if address >= 0x8000 {
             self.bank_select = val & 0b111;
             self.mirror_select = (val >> 4) & 1;
@@ -38,33 +41,35 @@ impl Axrom {
         }
     }
 
-    pub fn ld_prg(&self, address: u16, prg_rom: &[u8]) -> u8 {
+    fn ld_prg(&self, address: u16, rom: &Rom) -> u8 {
         if address < 0x8000 {
             info!("Reading from unmapped prg_rom address: {:X}", address);
             0
         // Bank switched using 3 bits
         } else {
-            prg_rom[(self.bank_select as usize * THIRTY_TWO_KB)
-                + (address as usize - 0x8000)]
+            rom.from_prg_rom(
+                (self.bank_select as usize * THIRTY_TWO_KB)
+                    + (address as usize - 0x8000),
+            )
         }
     }
 
-    pub fn ld_chr(&self, address: u16, chr_ram: &[u8]) -> u8 {
-        chr_ram[address as usize]
+    fn ld_chr(&self, address: u16, rom: &Rom) -> u8 {
+        rom.from_chr_ram(address as usize)
     }
 
-    pub fn store_chr(&mut self, address: u16, val: u8, chr_ram: &mut Vec<u8>) {
-        chr_ram[address as usize] = val;
+    fn store_chr(&mut self, address: u16, val: u8, rom: &mut Rom) {
+        rom.put_chr_ram(address as usize, val);
     }
 
-    pub fn reset(&mut self) {
+    fn reset(&mut self) {
         self.bank_select = 0;
     }
 
-    pub fn get_mirroring(&self) -> &ScreenMode {
+    fn get_mirroring(&self, _rom: &Rom) -> ScreenMode {
         match self.mirror_select {
-            0 => &ScreenMode::OneScreenSwap(ScreenBank::Lower),
-            1 => &ScreenMode::OneScreenSwap(ScreenBank::Upper),
+            0 => ScreenMode::OneScreenSwap(ScreenBank::Lower),
+            1 => ScreenMode::OneScreenSwap(ScreenBank::Upper),
             _ => panic!("2 bit number can't be greater than 1"),
         }
     }

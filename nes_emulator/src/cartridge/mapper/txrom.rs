@@ -1,4 +1,5 @@
-use crate::rom::ScreenMode;
+use crate::cartridge::rom::ScreenMode;
+use crate::{Rom, cartridge::Mapper};
 use bitfield::bitfield;
 use log::*;
 use serde::Deserialize;
@@ -41,38 +42,6 @@ impl Txrom {
             irq_enabled: false,
         }
     }
-
-    pub fn ld_prg(&self, address: u16, prg_rom: &[u8], prg_ram: &[u8]) -> u8 {
-        match address {
-            // This is optional, check what that means
-            0x6000..=0x7FFF => prg_ram[address as usize - 0x6000],
-            // 0x8000..=0x9FFF => (or $C000-$DFFF): 8 KB switchable PRG ROM bank
-            // 0xA000..=0xBFFF =>  8 KB switchable PRG ROM bank
-            // This one sometimes switches, read register here
-            // 0xC000..=0xDFFF => prg_rom[last_page_start - 0x4000 + address as
-            // usize]
-            0xE000..=0xFFFF => {
-                prg_rom[self.last_page_start - 0x2000 + address as usize]
-            }
-            _ => panic!(),
-        }
-    }
-
-    pub fn store_prg(&mut self, addr: u16, val: u8, prg_ram: &mut Vec<u8>) {
-        match (addr, addr & 1) {
-            (0x6000..=0x7FFF, _) => prg_ram[(addr - 0x6000) as usize] = val,
-            (0x8000..=0x9FFF, even_odd) => self.bank_ops(even_odd == 0, val),
-            (0xA000..=0xBFFF, even_odd) => self.misc_ops(even_odd == 0, val),
-            (0xC000..=0xDFFF, even_odd) => {
-                self.irq_latch_reload(even_odd == 0, val)
-            }
-            (0xE000..=0xFFFF, even_odd) => self.irq_enabled = even_odd == 1,
-            (addr, _) => {
-                info!("Attempt to store to unmapped prg mem {:X}", addr)
-            }
-        }
-    }
-
     fn irq_latch_reload(&mut self, even: bool, val: u8) {
         if even {
             self.irq_latch = val;
@@ -113,19 +82,48 @@ impl Txrom {
             self.ram_enabled = shifted_val & 0b1000 != 0;
         }
     }
+}
 
-    pub fn ld_chr(
-        &self,
-        _address: u16,
-        _chr_rom: &[u8],
-        _chr_ram: &[u8],
-    ) -> u8 {
+impl Mapper for Txrom {
+    fn ld_prg(&self, address: u16, rom: &Rom) -> u8 {
+        match address {
+            // This is optional, check what that means
+            0x6000..=0x7FFF => rom.from_prg_ram(address as usize - 0x6000),
+            // 0x8000..=0x9FFF => (or $C000-$DFFF): 8 KB switchable PRG ROM bank
+            // 0xA000..=0xBFFF =>  8 KB switchable PRG ROM bank
+            // This one sometimes switches, read register here
+            // 0xC000..=0xDFFF => prg_rom[last_page_start - 0x4000 + address as
+            // usize]
+            0xE000..=0xFFFF => rom
+                .from_prg_rom(self.last_page_start - 0x2000 + address as usize),
+            _ => panic!(),
+        }
+    }
+
+    fn store_prg(&mut self, addr: u16, val: u8, rom: &mut Rom) {
+        match (addr, addr & 1) {
+            (0x6000..=0x7FFF, _) => {
+                rom.put_prg_ram((addr - 0x6000) as usize, val)
+            }
+            (0x8000..=0x9FFF, even_odd) => self.bank_ops(even_odd == 0, val),
+            (0xA000..=0xBFFF, even_odd) => self.misc_ops(even_odd == 0, val),
+            (0xC000..=0xDFFF, even_odd) => {
+                self.irq_latch_reload(even_odd == 0, val)
+            }
+            (0xE000..=0xFFFF, even_odd) => self.irq_enabled = even_odd == 1,
+            (addr, _) => {
+                info!("Attempt to store to unmapped prg mem {:X}", addr)
+            }
+        }
+    }
+
+    fn ld_chr(&self, _address: u16, _rom: &Rom) -> u8 {
         0
     }
 
-    pub fn store_chr(&mut self, address: u16, val: u8, chr_ram: &mut Vec<u8>) {
+    fn store_chr(&mut self, address: u16, val: u8, rom: &mut Rom) {
         if self.use_chr_ram {
-            chr_ram[address as usize] = val;
+            rom.put_chr_ram(address as usize, val);
         } else {
             info!(
                 "Tried to store to chr rom: addr {:X} val {:X}",
@@ -134,7 +132,7 @@ impl Txrom {
         }
     }
 
-    pub fn get_mirroring(&self) -> &ScreenMode {
-        &self.mirroring
+    fn get_mirroring(&self, _rom: &Rom) -> ScreenMode {
+        self.mirroring.clone()
     }
 }

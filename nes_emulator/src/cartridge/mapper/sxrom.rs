@@ -5,8 +5,8 @@
 // This could be due to timing issues/accuracy issues in other emulator
 // components but it's hard to tell
 
-use crate::rom::ScreenBank;
-use crate::rom::ScreenMode;
+use crate::cartridge::rom::{ScreenBank, ScreenMode};
+use crate::{Rom, cartridge::Mapper};
 use bitfield::bitfield;
 use log::*;
 use serde::Deserialize;
@@ -75,66 +75,6 @@ impl Sxrom {
         }
     }
 
-    pub fn store_prg(&mut self, address: u16, val: u8, prg_ram: &mut Vec<u8>) {
-        if address < 0x6000 {
-            info!("Storing to unmapped prg mem {:X}", address);
-        } else if address < 0x8000 {
-            prg_ram[address as usize - 0x6000] = val;
-        } else if (val & 0x80) != 0 {
-            self.reset();
-            self.ctrl = Ctrl(self.ctrl.as_byte() | 0x0C);
-        } else if let Some(val) = self.shift.push(val) {
-            match address {
-                0x8000..=0x9FFF => self.ctrl = Ctrl(val),
-                0xA000..=0xBFFF => {
-                    // Equivalent to multiplying by 0x1000 which is
-                    // the chr page size
-                    let chr_bank_0 = (val & 0b11111) as usize % 8;
-                    self.chr_bank_0_offset = chr_bank_0 << 12;
-                }
-                0xC000..=0xDFFF => {
-                    let chr_bank_1 = (val & 0b11111) as usize % 8;
-                    self.chr_bank_1_offset = chr_bank_1 << 12;
-                }
-                0xE000..=0xFFFF => {
-                    let prg_bank_page = (val & 0b1111) as usize;
-                    // Equivalent to multiplying by 0x4000 which is
-                    // the page size
-                    self.prg_bank_offset = prg_bank_page << 14;
-                    self.prg_ram_enabled = (val & 0b10000) == 0;
-                }
-                _ => panic!("Impossible to get here"),
-            }
-        }
-    }
-
-    pub fn ld_prg(&self, address: u16, prg_rom: &[u8], prg_ram: &[u8]) -> u8 {
-        match address {
-            0x6000..=0x7FFF => prg_ram[address as usize - 0x6000],
-            0x8000..=0xFFFF => prg_rom[self.get_prg_index(address)],
-            addr => {
-                info!("Reading from unmapped memory {:X}", addr);
-                0
-            }
-        }
-    }
-
-    pub fn ld_chr(&self, address: u16, chr_rom: &[u8], chr_ram: &[u8]) -> u8 {
-        if self.use_chr_ram {
-            chr_ram[self.get_chr_index(address)]
-        } else {
-            chr_rom[self.get_chr_index(address)]
-        }
-    }
-
-    pub fn store_chr(&mut self, address: u16, val: u8, chr_ram: &mut Vec<u8>) {
-        if self.use_chr_ram {
-            chr_ram[self.get_chr_index(address)] = val;
-        } else {
-            info!("Attempting to write to chr rom {:X}", address);
-        }
-    }
-
     fn get_chr_index(&self, addr: u16) -> usize {
         match self.ctrl.chr_rom_mode() as u8 {
             // & with !0x1000 to ignore low bit in 8KB mode
@@ -178,8 +118,70 @@ impl Sxrom {
             b => panic!("Can't get anything else {:b}", b),
         }
     }
+}
 
-    pub fn reset(&mut self) {
+impl Mapper for Sxrom {
+    fn store_prg(&mut self, address: u16, val: u8, rom: &mut Rom) {
+        if address < 0x6000 {
+            info!("Storing to unmapped prg mem {:X}", address);
+        } else if address < 0x8000 {
+            rom.put_prg_ram(address as usize - 0x6000, val);
+        } else if (val & 0x80) != 0 {
+            self.reset();
+            self.ctrl = Ctrl(self.ctrl.as_byte() | 0x0C);
+        } else if let Some(val) = self.shift.push(val) {
+            match address {
+                0x8000..=0x9FFF => self.ctrl = Ctrl(val),
+                0xA000..=0xBFFF => {
+                    // Equivalent to multiplying by 0x1000 which is
+                    // the chr page size
+                    let chr_bank_0 = (val & 0b11111) as usize % 8;
+                    self.chr_bank_0_offset = chr_bank_0 << 12;
+                }
+                0xC000..=0xDFFF => {
+                    let chr_bank_1 = (val & 0b11111) as usize % 8;
+                    self.chr_bank_1_offset = chr_bank_1 << 12;
+                }
+                0xE000..=0xFFFF => {
+                    let prg_bank_page = (val & 0b1111) as usize;
+                    // Equivalent to multiplying by 0x4000 which is
+                    // the page size
+                    self.prg_bank_offset = prg_bank_page << 14;
+                    self.prg_ram_enabled = (val & 0b10000) == 0;
+                }
+                _ => panic!("Impossible to get here"),
+            }
+        }
+    }
+
+    fn ld_prg(&self, address: u16, rom: &Rom) -> u8 {
+        match address {
+            0x6000..=0x7FFF => rom.from_prg_ram(address as usize - 0x6000),
+            0x8000..=0xFFFF => rom.from_prg_rom(self.get_prg_index(address)),
+            addr => {
+                info!("Reading from unmapped memory {:X}", addr);
+                0
+            }
+        }
+    }
+
+    fn ld_chr(&self, address: u16, rom: &Rom) -> u8 {
+        if self.use_chr_ram {
+            rom.from_chr_ram(self.get_chr_index(address))
+        } else {
+            rom.from_chr_rom(self.get_chr_index(address))
+        }
+    }
+
+    fn store_chr(&mut self, address: u16, val: u8, rom: &mut Rom) {
+        if self.use_chr_ram {
+            rom.put_chr_ram(self.get_chr_index(address), val);
+        } else {
+            info!("Attempting to write to chr rom {:X}", address);
+        }
+    }
+
+    fn reset(&mut self) {
         self.shift.reset();
         self.ctrl = Ctrl(0x0C);
         self.chr_bank_0_offset = 0;
@@ -188,12 +190,12 @@ impl Sxrom {
         self.prg_ram_enabled = true;
     }
 
-    pub fn get_mirroring(&self) -> &ScreenMode {
+    fn get_mirroring(&self, _rom: &Rom) -> ScreenMode {
         match self.ctrl.mirroring() {
-            0 => &ScreenMode::OneScreenSwap(ScreenBank::Upper),
-            1 => &ScreenMode::OneScreenSwap(ScreenBank::Lower),
-            2 => &ScreenMode::Vertical,
-            3 => &ScreenMode::Horizontal,
+            0 => ScreenMode::OneScreenSwap(ScreenBank::Upper),
+            1 => ScreenMode::OneScreenSwap(ScreenBank::Lower),
+            2 => ScreenMode::Vertical,
+            3 => ScreenMode::Horizontal,
             _ => panic!("2 bit number can't be greater than 3"),
         }
     }

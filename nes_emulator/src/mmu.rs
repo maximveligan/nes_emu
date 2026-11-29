@@ -1,12 +1,10 @@
 use crate::apu::Apu;
+use crate::cartridge;
 use crate::controller::Controller;
-use crate::mapper::Mapper;
 use crate::ppu::Ppu;
 use cpu_6502::Memory;
 use serde::Deserialize;
 use serde::Serialize;
-use std::cell::RefCell;
-use std::rc::Rc;
 
 const WRAM_START: u16 = 0x0000;
 const WRAM_END: u16 = 0x1FFF;
@@ -22,7 +20,7 @@ pub struct Mmu {
     pub ppu: Ppu,
     pub apu: Apu,
     pub ram: Ram,
-    pub mapper: Rc<RefCell<Mapper>>,
+    pub cart: cartridge::Cartridge,
     pub ctrl0: Controller,
     pub ctrl1: Controller,
     open_bus: u8,
@@ -43,13 +41,14 @@ impl Memory for Mmu {
                 match ppu_reg {
                     0 | 1 | 3 | 5 | 6 => self.open_bus,
                     2 => {
-                        let (ppu_status, _) = self.ppu.ld(2);
+                        let (ppu_status, _) = self.ppu.ld(2, &self.cart);
                         self.open_bus = (ppu_status & 0b11100000)
                             | (self.open_bus & 0b00011111);
                         self.open_bus
                     }
                     4 => {
-                        let (mut read_val, _) = self.ppu.ld(ppu_reg);
+                        let (mut read_val, _) =
+                            self.ppu.ld(ppu_reg, &self.cart);
                         // Bits 2–4 are unimplemented only in each sprite's
                         // attribute byte, not in every OAM byte.
                         if self.ppu.regs.oam_addr & 0b11 == 2 {
@@ -59,7 +58,8 @@ impl Memory for Mmu {
                         read_val
                     }
                     7 => {
-                        let (read_val, pal_read) = self.ppu.ld(ppu_reg);
+                        let (read_val, pal_read) =
+                            self.ppu.ld(ppu_reg, &self.cart);
                         if pal_read.expect("Can't get None here") {
                             (read_val & 0b00111111)
                                 | (self.open_bus & 0b11000000)
@@ -75,10 +75,7 @@ impl Memory for Mmu {
             0x4016 => self.ctrl0.ld8(),
             0x4017 => self.ctrl1.ld8(),
             0x4000..=0x4014 | 0x4018..=0x401F => self.open_bus,
-            ROM_START..=ROM_END => {
-                let mapper = self.mapper.borrow();
-                mapper.ld_prg(address)
-            }
+            ROM_START..=ROM_END => self.cart.ld_prg(address),
         };
         self.tick_cpu_cycle();
         read
@@ -111,9 +108,7 @@ impl Memory for Mmu {
                     val
                 );
             }
-            ROM_START..=ROM_END => {
-                self.mapper.borrow_mut().store_prg(address, val)
-            }
+            ROM_START..=ROM_END => self.cart.store_prg(address, val),
         }
         self.tick_cpu_cycle();
     }
@@ -141,11 +136,11 @@ impl Ram {
 }
 
 impl Mmu {
-    pub fn new(apu: Apu, ppu: Ppu, mapper: Rc<RefCell<Mapper>>) -> Mmu {
+    pub fn new(apu: Apu, ppu: Ppu, cart: cartridge::Cartridge) -> Mmu {
         Mmu {
             ppu,
             apu,
-            mapper,
+            cart,
             ram: Ram::default(),
             ctrl0: Controller::default(),
             ctrl1: Controller::default(),
@@ -157,14 +152,20 @@ impl Mmu {
         }
     }
 
+    pub fn reset(&mut self) {
+        self.ppu.reset();
+        self.apu.reset();
+        self.cart.reset();
+    }
+
     fn tick_cpu_cycle(&mut self) {
-        self.ppu.emulate_cycles(1);
+        self.ppu.emulate_cycles(1, &self.cart);
         self.cpu_cycle_is_get = !self.cpu_cycle_is_get;
     }
 
     fn ppu_store(&mut self, address: u16, val: u8) {
         self.open_bus = val;
-        self.ppu.store((address - 0x2000) & 7, val);
+        self.ppu.store((address - 0x2000) & 7, val, &mut self.cart);
     }
 
     fn ctrl_store(&mut self, val: u8) {

@@ -16,6 +16,7 @@ env_logger = "*"
 itertools = "*"
 bincode = { version = "*", features = ["serde"] }
 cpu_6502 = { path = "../cpu_6502" }
+enum_dispatch = "*"
 
 [dev-dependencies]
 hex = "*"

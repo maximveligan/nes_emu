@@ -1,8 +1,5 @@
-use crate::mapper::Mapper;
-use crate::rom::ScreenBank;
-use crate::rom::ScreenMode;
-use std::cell::RefCell;
-use std::rc::Rc;
+use crate::cartridge::rom::{ScreenBank, ScreenMode};
+use crate::cartridge::*;
 
 const VRAM_SIZE: usize = 0x800;
 
@@ -17,18 +14,16 @@ const NT_3_END: u16 = 0xFFF;
 
 pub struct Vram {
     pub vram: Box<[u8]>,
-    mapper: Rc<RefCell<Mapper>>,
     pub palette: [u8; 0x20],
     ppudata_buff: u8,
 }
 
 impl Vram {
-    pub fn new(mapper: Rc<RefCell<Mapper>>) -> Vram {
+    pub fn new() -> Vram {
         Vram {
             vram: Box::new([0; VRAM_SIZE]),
             palette: [0; 0x20],
             ppudata_buff: 0,
-            mapper,
         }
     }
 
@@ -37,30 +32,32 @@ impl Vram {
         self.palette = [0; 0x20];
     }
 
-    pub fn buffered_ld8(&mut self, addr: u16) -> u8 {
+    pub fn buffered_ld8(&mut self, addr: u16, cart: &Cartridge) -> u8 {
         if addr < 0x3F00 {
             let val = self.ppudata_buff;
-            self.ppudata_buff = self.ld8(addr);
+            self.ppudata_buff = self.ld8(addr, cart);
             val
         } else {
-            self.ppudata_buff = self.vram[self.nt_mirror(addr & 0xFFF)];
-            self.ld8(addr)
+            self.ppudata_buff = self.vram[self.nt_mirror(addr & 0xFFF, cart)];
+            self.ld8(addr, cart)
         }
     }
 
-    pub fn ld8(&self, addr: u16) -> u8 {
+    pub fn ld8(&self, addr: u16, cart: &Cartridge) -> u8 {
         match addr {
-            0x0000..=0x1FFF => self.mapper.borrow_mut().ld_chr(addr),
-            0x2000..=0x3EFF => self.vram[self.nt_mirror(addr & 0xFFF)],
+            0x0000..=0x1FFF => cart.ld_chr(addr),
+            0x2000..=0x3EFF => self.vram[self.nt_mirror(addr & 0xFFF, cart)],
             0x3F00..=0x3FFF => self.palette[self.palette_mirror(addr)],
             _ => panic!(),
         }
     }
 
-    pub fn store(&mut self, addr: u16, val: u8) {
+    pub fn store(&mut self, addr: u16, val: u8, cart: &mut Cartridge) {
         match addr {
-            0x0000..=0x1FFF => self.mapper.borrow_mut().store_chr(addr, val),
-            0x2000..=0x3EFF => self.vram[self.nt_mirror(addr & 0xFFF)] = val,
+            0x0000..=0x1FFF => cart.store_chr(addr, val),
+            0x2000..=0x3EFF => {
+                self.vram[self.nt_mirror(addr & 0xFFF, cart)] = val
+            }
             0x3F00..=0x3FFF => self.palette[self.palette_mirror(addr)] = val,
             _ => panic!(),
         }
@@ -68,8 +65,8 @@ impl Vram {
 
     // Helper function that resolves the nametable mirroring and returns an
     // index usable for VRAM array indexing
-    fn nt_mirror(&self, addr: u16) -> usize {
-        match &*self.mapper.borrow().get_mirroring() {
+    fn nt_mirror(&self, addr: u16, cart: &Cartridge) -> usize {
+        match cart.get_mirroring() {
             ScreenMode::Horizontal => match addr {
                 NT_0..=NT_0_END => addr as usize,
                 NT_1..=NT_2_END => (addr - 0x400) as usize,

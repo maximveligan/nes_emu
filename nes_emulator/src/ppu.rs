@@ -1,9 +1,7 @@
-use crate::mapper::Mapper;
 use serde::Deserialize;
 use serde::Serialize;
-use std::cell::RefCell;
-use std::rc::Rc;
 
+use crate::cartridge::Cartridge;
 use crate::ppu::pregisters::Ctrl;
 use crate::ppu::pregisters::PRegisters;
 use crate::ppu::pregisters::VramAddr;
@@ -114,12 +112,12 @@ pub struct Ppu {
 }
 
 impl Ppu {
-    pub fn new(mapper: Rc<RefCell<Mapper>>) -> Ppu {
+    pub fn new() -> Ppu {
         Ppu {
             trip_nmi: false,
             vblank_off: false,
             regs: PRegisters::default(),
-            vram: Vram::new(mapper),
+            vram: Vram::new(),
             screen_buff: Box::new([0; SCREEN_WIDTH * 3 * SCREEN_HEIGHT]),
             oam: [0; 256],
             tmp_oam: Vec::with_capacity(8),
@@ -210,8 +208,9 @@ impl Ppu {
         self.internal_regs = InternalRegs::default();
     }
 
-    fn get_palette_color(&self, vram_offset: u8) -> Rgb {
-        let pal_index = (self.vram.ld8(0x3F00 + vram_offset as u16)) & 0x3F;
+    fn get_palette_color(&self, vram_offset: u8, cart: &Cartridge) -> Rgb {
+        let pal_index =
+            (self.vram.ld8(0x3F00 + vram_offset as u16, cart)) & 0x3F;
         let num = PALETTE[pal_index as usize];
         Rgb {
             data: [
@@ -222,12 +221,12 @@ impl Ppu {
         }
     }
 
-    pub fn ld(&mut self, address: u16) -> (u8, Option<bool>) {
+    pub fn ld(&mut self, address: u16, cart: &Cartridge) -> (u8, Option<bool>) {
         match address {
             2 => (self.read_ppustatus(), None),
             4 => (self.oam[self.regs.oam_addr as usize], None),
             7 => {
-                let (val, pal_read) = self.read_ppudata();
+                let (val, pal_read) = self.read_ppudata(cart);
                 (val, Some(pal_read))
             }
             _ => panic!("Somehow got to invalid register"),
@@ -261,14 +260,14 @@ impl Ppu {
     }
 
     // This bool tells us if this read was from a palette or not
-    fn read_ppudata(&mut self) -> (u8, bool) {
+    fn read_ppudata(&mut self, cart: &Cartridge) -> (u8, bool) {
         let addr = self.regs.addr.addr();
-        let val = self.vram.buffered_ld8(addr);
+        let val = self.vram.buffered_ld8(addr, cart);
         self.regs.addr.add_offset(self.regs.ctrl.vram_incr());
         (val, (0x3F00..=0x3FFF).contains(&addr))
     }
 
-    pub fn store(&mut self, address: u16, val: u8) {
+    pub fn store(&mut self, address: u16, val: u8, cart: &mut Cartridge) {
         match address {
             0 => {
                 self.write_ctrl(val);
@@ -300,7 +299,7 @@ impl Ppu {
             4 => self.write_oamdata(val),
             5 => self.write_scroll(val),
             6 => self.write_ppuaddr(val),
-            7 => self.write_ppudata(val),
+            7 => self.write_ppudata(val, cart),
             _ => panic!("Somehow got to invalid register"),
         }
     }
@@ -365,9 +364,9 @@ impl Ppu {
         self.write_latch = !self.write_latch
     }
 
-    fn write_ppudata(&mut self, val: u8) {
+    fn write_ppudata(&mut self, val: u8, cart: &mut Cartridge) {
         let addr = self.regs.addr.addr();
-        self.vram.store(addr, val);
+        self.vram.store(addr, val, cart);
         self.regs.addr.add_offset(self.regs.ctrl.vram_incr());
     }
 
@@ -376,7 +375,7 @@ impl Ppu {
             .copy_from_slice(&color.data);
     }
 
-    fn step_sprites(&mut self) {
+    fn step_sprites(&mut self, cart: &Cartridge) {
         let rendering_enabled =
             self.regs.mask.show_bg() || self.regs.mask.show_sprites();
         match self.cc {
@@ -405,9 +404,9 @@ impl Ppu {
                         let address = sprite
                             .get_pt_address(&self.regs.ctrl, self.scanline);
                         if fetch_dot == 4 {
-                            sprite.low_byte = self.vram.ld8(address);
+                            sprite.low_byte = self.vram.ld8(address, cart);
                         } else {
-                            sprite.high_byte = self.vram.ld8(address + 8);
+                            sprite.high_byte = self.vram.ld8(address + 8, cart);
                         }
                     }
                 }
@@ -446,9 +445,10 @@ impl Ppu {
         // Finish copying a selected sprite even if its Y byte filled the
         // eighth slot. Overflow evaluation begins at the next sprite.
         let copying_selected_sprite = self.oam_eval_m != 0
-            && self.tmp_oam.last().is_some_and(|sprite| {
-                sprite.index == self.oam_eval_n
-            });
+            && self
+                .tmp_oam
+                .last()
+                .is_some_and(|sprite| sprite.index == self.oam_eval_n);
         if copying_selected_sprite {
             if let Some(sprite) = self.tmp_oam.last_mut() {
                 sprite.set_oam_byte(self.oam_eval_m, self.oam_eval_latch);
@@ -533,7 +533,7 @@ impl Ppu {
         (0, None)
     }
 
-    fn step_bg_regs(&mut self) {
+    fn step_bg_regs(&mut self, cart: &Cartridge) {
         match self.cc {
             2..=256 | 322..=337 => match self.cc % 8 {
                 1 => {
@@ -543,8 +543,10 @@ impl Ppu {
                 //games that write to vram during rendering and the emulator
                 //does not work, check this part out first.
                 0 => {
-                    let nt_entry = self.vram.ld8(self.regs.addr.nt_addr());
-                    self.at_entry = self.vram.ld8(self.regs.addr.at_addr());
+                    let nt_entry =
+                        self.vram.ld8(self.regs.addr.nt_addr(), cart);
+                    self.at_entry =
+                        self.vram.ld8(self.regs.addr.at_addr(), cart);
 
                     if self.regs.addr.coarse_y() % 4 >= 2 {
                         self.at_entry >>= 4;
@@ -557,8 +559,8 @@ impl Ppu {
                         + (nt_entry as u16 * 16)
                         + self.regs.addr.fine_y() as u16;
                     self.internal_regs.bg_latch.fill(
-                        self.vram.ld8(pt_index),
-                        self.vram.ld8(pt_index + 8),
+                        self.vram.ld8(pt_index, cart),
+                        self.vram.ld8(pt_index + 8, cart),
                     );
 
                     if self.regs.mask.show_bg() {
@@ -607,7 +609,7 @@ impl Ppu {
 
     //TODO: Split this logic into 2 functions to separate out the shift since
     //it's not part of rendering pixels
-    fn render_pixel(&mut self) {
+    fn render_pixel(&mut self, cart: &Cartridge) {
         match self.cc {
             2..=257 | 322..=337 => {
                 let x = self.cc - 2;
@@ -631,7 +633,7 @@ impl Ppu {
                     self.put_pixel(
                         x as usize,
                         self.scanline as usize,
-                        self.get_palette_color(color),
+                        self.get_palette_color(color, cart),
                     );
                 }
                 self.internal_regs.shift();
@@ -671,7 +673,7 @@ impl Ppu {
         }
     }
 
-    fn step(&mut self) {
+    fn step(&mut self, cart: &Cartridge) {
         if self.nmi_delay > 0 {
             self.nmi_delay -= 1;
             if self.nmi_delay == 0 {
@@ -686,9 +688,9 @@ impl Ppu {
 
         match self.scanline {
             0..=239 => {
-                self.step_sprites();
-                self.render_pixel();
-                self.step_bg_regs();
+                self.step_sprites(cart);
+                self.render_pixel(cart);
+                self.step_bg_regs(cart);
             }
             240 => {
                 if self.cc == 0 {
@@ -721,9 +723,9 @@ impl Ppu {
                     self.regs.status.set_sprite_0_hit(false);
                     self.regs.status.set_sprite_o_f(false);
                 }
-                self.step_sprites();
-                self.render_pixel();
-                self.step_bg_regs();
+                self.step_sprites(cart);
+                self.render_pixel(cart);
+                self.step_bg_regs(cart);
             }
             _ => panic!(
                 "Scanline can't get here {}. Check emulate_cycles",
@@ -759,9 +761,9 @@ impl Ppu {
         }
     }
 
-    pub fn emulate_cycles(&mut self, cyc_elapsed: usize) {
+    pub fn emulate_cycles(&mut self, cyc_elapsed: usize, cart: &Cartridge) {
         for _ in 0..(cyc_elapsed * 3) {
-            self.step();
+            self.step(cart);
         }
     }
 }

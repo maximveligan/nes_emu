@@ -43,4 +43,6 @@ impl Apu {
         //TODO: this is a placeholder
         self.status
     }
+
+    pub fn reset(&self) {}
 }

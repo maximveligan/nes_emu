@@ -3,7 +3,7 @@ extern crate nes_emu;
 extern crate serde;
 extern crate sha3;
 use nes_emu::NesEmulator;
-use nes_emu::rom::load_rom;
+use nes_emu::cartridge::rom::Rom;
 use sha3::Digest;
 use sha3::Sha3_256;
 use std::fs::File;
@@ -20,9 +20,9 @@ macro_rules! hash_test {
                         "Expected a valid path");
                     raw_rom.read_to_end(&mut raw_bytes).expect(
                         "Failure to read the file");
-                    let rom = load_rom(&raw_bytes).expect(
+                    let rom = Rom::try_from((raw_bytes.as_slice())).expect(
                         "Expected a valid rom");
-                    let mut nes = NesEmulator::new(rom);
+                    let mut nes = NesEmulator::new(rom).expect("Test roms should load correctly");
                     for _ in 0..$frame_num {
                         nes.next_frame();
                     }

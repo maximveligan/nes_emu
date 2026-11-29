@@ -1,7 +1,7 @@
-use crate::mapper::MemType;
+use crate::cartridge::mapper::MapperKind;
+use crate::cartridge::rom::ScreenMode;
 use crate::mmu::Ram;
 use crate::ppu::PpuState;
-use crate::rom::ScreenMode;
 use anyhow::Result;
 use bincode::error::DecodeError;
 use bincode::error::EncodeError;
@@ -26,7 +26,7 @@ pub struct State {
     pub screen_mode: ScreenMode,
     pub chr_ram: Vec<u8>,
     pub cpu_regs: Registers,
-    pub mapper: MemType,
+    pub mapper: MapperKind,
     pub ram: Ram,
 }
 
